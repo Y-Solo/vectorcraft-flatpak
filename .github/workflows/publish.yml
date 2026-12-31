@@ -1,0 +1,119 @@
+name: Build and publish VectorCraft Flatpak
+
+on:
+  schedule:
+    - cron: "27 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: vectorcraft-flatpak-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve latest VectorCraft release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: |
+          python3 scripts/resolve-release.py
+          cat VERSION 2>/dev/null || true
+
+      - name: Download and stage VectorCraft release tarball
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          curl -fsSL --retry 3 -o /tmp/vectorcraft.tar.gz "${{ steps.release.outputs.url }}"
+          echo "${{ steps.release.outputs.sha256 }}  /tmp/vectorcraft.tar.gz" | sha256sum -c -
+          rm -rf stage && mkdir -p stage
+          tar -xzf /tmp/vectorcraft.tar.gz -C stage --strip-components=1
+          test -x stage/bin/vectorcraft
+          test -x stage/bin/vectorcraft-cli
+
+      - name: Install Flatpak and Freedesktop 25.08 SDK
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder ostree gnupg appstream librsvg2-common
+          flatpak --user remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub \
+            org.freedesktop.Platform/x86_64/25.08 org.freedesktop.Sdk/x86_64/25.08
+
+      - name: Import repository signing key
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ]; then echo "GPG_PRIVATE_KEY secret is missing" >&2; exit 1; fi
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          gpg --list-secret-keys --keyid-format LONG
+
+      - name: Build signed Flatpak repository
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          if [ -z "$GPG_KEY_ID" ]; then echo "GPG_KEY_ID secret is missing" >&2; exit 1; fi
+          rm -rf repo build-dir
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            --install-deps-from=flathub --repo=repo --gpg-sign="$GPG_KEY_ID" \
+            build-dir ai.storyteller.vectorcraft.yml
+          flatpak build-update-repo --gpg-sign="$GPG_KEY_ID" \
+            --title="VectorCraft (personal)" \
+            --comment="Personal VectorCraft Flatpak build" \
+            --description="Automatically built from the official storytold/vectorcraft GitHub releases." \
+            --homepage="https://github.com/${GITHUB_REPOSITORY}" \
+            repo
+
+      - name: Prepare GitHub Pages content
+        if: steps.release.outputs.changed == 'true'
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          gpg --export "$GPG_KEY_ID" > repo/vectorcraft.gpg
+          GPG_B64="$(base64 -w0 repo/vectorcraft.gpg)"
+          PAGES_URL="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/"
+          cat > repo/vectorcraft.flatpakrepo <<EOF2
+          [Flatpak Repo]
+          Title=VectorCraft (personal)
+          Url=${PAGES_URL}
+          Homepage=https://github.com/${GITHUB_REPOSITORY}
+          Comment=Personal VectorCraft Flatpak build
+          Description=Automatically built from the official storytold/vectorcraft GitHub releases.
+          GPGKey=${GPG_B64}
+          EOF2
+          ls -la repo
+
+      - name: Commit version
+        if: steps.release.outputs.changed == 'true'
+        run: |
+          echo "${{ steps.release.outputs.version }}" > VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "Update VectorCraft to ${{ steps.release.outputs.version }}" || true
+          git push || true
+
+      - name: Upload Pages artifact
+        if: steps.release.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: repo
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.release.outputs.changed == 'true'
+        uses: actions/deploy-pages@v4

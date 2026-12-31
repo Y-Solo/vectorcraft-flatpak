@@ -1,0 +1,4 @@
+stage/
+build-dir/
+repo/
+.flatpak-builder/
