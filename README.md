@@ -49,3 +49,46 @@ update:
 ```bash
 flatpak update --user ai.storyteller.vectorcraft
 ```
+
+## MCP (officiel, déjà empaqueté)
+
+Le Flatpak installe déjà le CLI officiel `vectorcraft-cli`
+(`/app/bin/vectorcraft-cli`), qui embarque le **serveur MCP officiel
+VectorCraft** (`vectorcraft-cli mcp`, 34 outils : `command_list`,
+`command_run`, `doc_inspect`, `render_preview`, `ui_inspect`, etc.).
+
+- Depuis l'hôte (headless, sans fenêtre) :
+  ```bash
+  flatpak run --user --command=vectorcraft-cli ai.storyteller.vectorcraft mcp --headless
+  ```
+  Sans `--headless`, le MCP pilote la fenêtre VectorCraft ouverte (ou la lance
+  selon le réglage « when closed » ; Préférences › AI Integrations).
+- Depuis **OpenCode Flatpak** (V2 : `mcp.servers`) :
+  ```json
+  {
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "servers": {
+        "vectorcraft": {
+          "type": "local",
+          "command": [
+            "/usr/bin/flatpak-spawn",
+            "--host",
+            "/usr/bin/flatpak",
+            "run",
+            "--user",
+            "--command=vectorcraft-cli",
+            "ai.storyteller.vectorcraft",
+            "mcp",
+            "--headless"
+          ]
+        }
+      }
+    }
+  }
+  ```
+  Retirer `--headless` pour piloter la fenêtre ouverte (autoriser « Let AI
+  agents use this window » dans VectorCraft).
+
+Aucun rebuild n'est nécessaire : le CLI est déjà dans le Flatpak ; seule la
+configuration MCP côté client est à ajouter.
